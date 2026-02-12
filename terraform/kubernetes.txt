@@ -1,0 +1,295 @@
+# Kubernetes Resources for product-backend
+# This file deploys the application workloads to GKE
+
+# Namespace
+resource "kubernetes_namespace" "product_backend" {
+  metadata {
+    name = "product-backend"
+  }
+
+  depends_on = [
+    time_sleep.wait_for_cluster,
+    module.gke
+  ]
+}
+
+# DockerHub Secret for pulling private images
+resource "kubernetes_secret" "dockerhub" {
+  metadata {
+    name      = "dockerhub-secret"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  type = "kubernetes.io/dockerconfigjson"
+
+  data = {
+    ".dockerconfigjson" = jsonencode({
+      auths = {
+        "https://index.docker.io/v1/" = {
+          username = var.dockerhub_username
+          password = var.dockerhub_token
+          auth     = base64encode("${var.dockerhub_username}:${var.dockerhub_token}")
+        }
+      }
+    })
+  }
+}
+
+# Backend Secrets
+resource "kubernetes_secret" "backend_secrets" {
+  metadata {
+    name      = "backend-secrets"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  type = "Opaque"
+
+  data = {
+    MONGODB_URI = "mongodb://${var.mongodb_username}:${var.mongodb_password}@mongodb-service:27017/${var.mongodb_database}?authSource=admin"
+  }
+}
+
+# Backend ConfigMap
+resource "kubernetes_config_map" "backend_config" {
+  metadata {
+    name      = "backend-config"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  data = {
+    APP_ENV   = "production"
+    LOG_LEVEL = "info"
+    PORT      = "3000"
+  }
+}
+
+# MongoDB PersistentVolumeClaim
+resource "kubernetes_persistent_volume_claim" "mongodb" {
+  metadata {
+    name      = "mongodb-pvc"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = "standard-rwo"
+
+    resources {
+      requests = {
+        storage = var.mongodb_storage_size
+      }
+    }
+  }
+}
+
+# MongoDB Deployment
+resource "kubernetes_deployment" "mongodb" {
+  metadata {
+    name      = "mongodb-deployment"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+
+    labels = {
+      app = "mongodb"
+    }
+  }
+
+  spec {
+    replicas = 1
+
+    selector {
+      match_labels = {
+        app = "mongodb"
+      }
+    }
+
+    template {
+      metadata {
+        labels = {
+          app = "mongodb"
+        }
+      }
+
+      spec {
+        container {
+          name  = "mongodb"
+          image = "mongo:7.0"
+
+          port {
+            container_port = 27017
+          }
+
+          env {
+            name  = "MONGO_INITDB_ROOT_USERNAME"
+            value = var.mongodb_username
+          }
+
+          env {
+            name  = "MONGO_INITDB_ROOT_PASSWORD"
+            value = var.mongodb_password
+          }
+
+          env {
+            name  = "MONGO_INITDB_DATABASE"
+            value = var.mongodb_database
+          }
+
+          volume_mount {
+            name       = "mongodb-data"
+            mount_path = "/data/db"
+          }
+
+          resources {
+            requests = {
+              cpu    = "250m"
+              memory = "512Mi"
+            }
+            limits = {
+              cpu    = "1000m"
+              memory = "1Gi"
+            }
+          }
+        }
+
+        volume {
+          name = "mongodb-data"
+
+          persistent_volume_claim {
+            claim_name = kubernetes_persistent_volume_claim.mongodb.metadata[0].name
+          }
+        }
+      }
+    }
+  }
+}
+
+# MongoDB Service
+resource "kubernetes_service" "mongodb" {
+  metadata {
+    name      = "mongodb-service"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  spec {
+    type = "ClusterIP"
+
+    selector = {
+      app = "mongodb"
+    }
+
+    port {
+      protocol    = "TCP"
+      port        = 27017
+      target_port = 27017
+    }
+  }
+}
+
+# Backend Deployment
+resource "kubernetes_deployment" "backend" {
+  metadata {
+    name      = "product-backend-deployment"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+
+    labels = {
+      app = "product-backend"
+    }
+  }
+
+  spec {
+    replicas = var.backend_replicas
+
+    selector {
+      match_labels = {
+        app = "product-backend"
+      }
+    }
+
+    template {
+      metadata {
+        labels = {
+          app = "product-backend"
+        }
+      }
+
+      spec {
+        image_pull_secrets {
+          name = kubernetes_secret.dockerhub.metadata[0].name
+        }
+
+        container {
+          name  = "product-backend"
+          image = var.backend_image
+
+          port {
+            container_port = 3000
+          }
+
+          env_from {
+            config_map_ref {
+              name = kubernetes_config_map.backend_config.metadata[0].name
+            }
+          }
+
+          env_from {
+            secret_ref {
+              name = kubernetes_secret.backend_secrets.metadata[0].name
+            }
+          }
+
+          resources {
+            requests = {
+              cpu    = "250m"
+              memory = "256Mi"
+            }
+            limits = {
+              cpu    = "500m"
+              memory = "512Mi"
+            }
+          }
+
+          liveness_probe {
+            http_get {
+              path = "/health"
+              port = 3000
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+          }
+
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 3000
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 5
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [kubernetes_deployment.mongodb]
+}
+
+# Backend Service (LoadBalancer)
+resource "kubernetes_service" "backend" {
+  metadata {
+    name      = "product-backend-service"
+    namespace = kubernetes_namespace.product_backend.metadata[0].name
+  }
+
+  spec {
+    type = "LoadBalancer"
+
+    selector = {
+      app = "product-backend"
+    }
+
+    port {
+      protocol    = "TCP"
+      port        = 3000
+      target_port = 3000
+    }
+  }
+}

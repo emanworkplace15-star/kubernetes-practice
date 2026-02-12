@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-html
+data:
+  index.html: |
+    <html>
+      <body>
+        <h1>Welcome to my Kubernetes NGINX site!</h1>
+      </body>
+    </html>

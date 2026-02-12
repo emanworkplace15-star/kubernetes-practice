@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: product-backend-k8s
+data:
+  APP_ENV: "production"
+  LOG_LEVEL: "info"
+  PORT: "3000"
+  
