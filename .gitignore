@@ -7,6 +7,12 @@
 # Terraform providers
 .terraform/providers/
 
+# Secrets
+*secret*.yaml
+*.key
+*.pem
+*.crt
+
 # OS
 .DS_Store
 Thumbs.db
